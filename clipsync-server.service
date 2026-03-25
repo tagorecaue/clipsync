@@ -1,0 +1,11 @@
+[Unit]
+Description=Clipboard Sync - Server (listens for connections)
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/clipsync.py --listen
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

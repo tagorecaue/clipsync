@@ -1,0 +1,12 @@
+[Unit]
+Description=Clipboard Sync - Client (connects to server)
+After=graphical-session.target
+
+[Service]
+# Change the IP to your server's address
+ExecStart=%h/.local/bin/clipsync.py --connect 192.168.68.78
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
