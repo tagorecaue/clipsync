@@ -14,7 +14,7 @@ Port: 24801 by default (--port to change)
 import subprocess, socket, threading, hashlib, time, argparse, os, sys, json, signal
 
 PORT = 24801
-POLL_INTERVAL = 0.5
+POLL_INTERVAL = 2
 
 def detect_backend():
     if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
@@ -113,24 +113,51 @@ class ClipSync:
             pass
         sock.close()
 
+    def _broadcast(self, data):
+        """Send clipboard data to all connected peers."""
+        h = make_hash(data)
+        with self.lock:
+            if h != self.last_hash:
+                self.last_hash = h
+                dead = []
+                for sock in self.connections:
+                    try:
+                        send_msg(sock, data)
+                        log(f"sent {len(data)} bytes")
+                    except Exception:
+                        dead.append(sock)
+                for s in dead:
+                    self.connections.remove(s)
+
+    def watch_wayland(self):
+        """Use wl-paste --watch to react to clipboard changes (no polling)."""
+        while self.running:
+            try:
+                proc = subprocess.Popen(
+                    ["wl-paste", "--watch", "echo", "CLIP_CHANGED"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                for line in proc.stdout:
+                    if not self.running:
+                        break
+                    if "CLIP_CHANGED" in line:
+                        data = get_clipboard()
+                        if data:
+                            self._broadcast(data)
+                proc.terminate()
+            except Exception as e:
+                log(f"wl-paste --watch error: {e}, restarting in 3s")
+                time.sleep(3)
+
     def poll_and_send(self):
+        """Fallback polling for X11."""
         while self.running:
             try:
                 data = get_clipboard()
                 if data:
-                    h = make_hash(data)
-                    with self.lock:
-                        if h != self.last_hash:
-                            self.last_hash = h
-                            dead = []
-                            for sock in self.connections:
-                                try:
-                                    send_msg(sock, data)
-                                    log(f"sent {len(data)} bytes")
-                                except Exception:
-                                    dead.append(sock)
-                            for s in dead:
-                                self.connections.remove(s)
+                    self._broadcast(data)
             except Exception:
                 pass
             time.sleep(POLL_INTERVAL)
@@ -184,8 +211,11 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
-    # Poller thread
-    threading.Thread(target=cs.poll_and_send, daemon=True).start()
+    # Clipboard watcher thread
+    if BACKEND == "wayland":
+        threading.Thread(target=cs.watch_wayland, daemon=True).start()
+    else:
+        threading.Thread(target=cs.poll_and_send, daemon=True).start()
 
     if args.listen and args.connect:
         threading.Thread(target=cs.listen, args=(args.port,), daemon=True).start()
